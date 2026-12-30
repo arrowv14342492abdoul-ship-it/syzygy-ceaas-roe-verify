@@ -1,7 +1,7 @@
 {
   "name": "@syzygy-pqc/ceaas-roe-verify",
-  "version": "1.0.0",
-  "description": "Apache-2.0 €0 Forever zero-dependency offline CLI & ESM verifier (35 deterministic IG/GAO oversight rules: CEAAS-001..CEAAS-035) for Non-Weaponized Defensive Cyber-Effect-as-a-Service (CEaaS) ROE, 2-of-2 DCO & 3-of-3 Title 10/NSPM-13/JP 3-12 Quorum, quantitative LOAC CDE gates, Blinded Title 10 <-> Title 50 VOLE-PSI deconfliction, Zero-FOCI 32 CFR Part 117 partitioning, 10 U.S.C. §4022(f) OTA governance & Dual-PQC CNSA 2.0 receipts.",
+  "version": "1.1.0",
+  "description": "Apache-2.0 €0 Forever offline CLI & ESM verifier (35 deterministic IG/GAO oversight rules: CEAAS-001..CEAAS-035) with real FIPS 204 ML-DSA-87 & FIPS 205 SLH-DSA-SHAKE-256s cryptographic verification via @noble/post-quantum, 2-of-2 DCO & 3-of-3 Title 10/NSPM-13/JP 3-12 Quorum, quantitative LOAC CDE gates, Goldilocks FRI transcript binding, Zero-FOCI 32 CFR Part 117 partitioning, 10 U.S.C. §4022(f) OTA governance & dynamic CycloneDX 1.6 CBOM.",
   "type": "module",
   "license": "Apache-2.0",
   "author": "Syzygy Holdings B.V. (Standalone EU Entity)",
@@ -21,6 +21,7 @@
   },
   "files": [
     "bin/",
+    "dist/",
     "src/",
     "action.yml",
     "LICENSE",
@@ -54,7 +55,9 @@
     "sarif",
     "cyclonedx"
   ],
-  "dependencies": {},
+  "dependencies": {
+    "@noble/post-quantum": "^0.8.0"
+  },
   "publishConfig": {
     "access": "public"
   }

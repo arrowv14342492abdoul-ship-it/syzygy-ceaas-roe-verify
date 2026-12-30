@@ -2,19 +2,26 @@
  * @license
  * SPDX-License-Identifier: Apache-2.0
  *
- * @syzygy-pqc/ceaas-roe-verify — 35 Deterministic IG/GAO Cryptographic Oversight Rules
- * Rules: CEAAS-001..CEAAS-035 across 7 modules (strictly non-weaponized defensive & Title 10/JP 3-12 oversight).
+ * @syzygy-pqc/ceaas-roe-verify v1.1.0 — 35 Deterministic IG/GAO Cryptographic Oversight Rules
+ * Rules: CEAAS-001..CEAAS-035 across 7 modules with real FIPS 204 ML-DSA-87 & FIPS 205 SLH-DSA-256s verification.
  */
 
+import crypto from 'node:crypto';
 import {
   CRYO_CROWBAR_MAX_US,
   FIPS_204_ML_DSA_87_SIG_BYTES,
   FIPS_205_SLH_DSA_256S_SIG_BYTES,
   GOLDILOCKS_PRIME,
+  computeFriTranscriptCommitment,
+  generateMlDsa87Keypair,
+  generateSlhDsa256sKeypair,
   sealLedgerChain,
+  signMlDsa87Payload,
+  signSlhDsa256sPayload,
   verifyDualPqcEnvelope,
   verifyGoldilocksFriProof,
   verifyLedgerChainContinuity,
+  verifyQuorumSignatures,
 } from './crypto.mjs';
 
 const FORBIDDEN_WEAPONIZED_RE = /\b(shellcode|ransomware|zero[-_ ]?day[-_ ]?exploit|weaponized[-_ ]?payload|reverse[-_ ]?shell|hack[-_ ]?back|c2[-_ ]?implant|wiper[-_ ]?malware)\b/i;
@@ -33,9 +40,32 @@ export const PROFILES = Object.freeze({
 });
 
 function hasForbiddenKeys(obj) {
-  const str = JSON.stringify(obj || {});
+  const str = JSON.stringify(obj ?? {});
   if (FORBIDDEN_CORP_SUBORDINATION_RE.test(str)) return true;
   return INTERNAL_COGS_KEYS.some((k) => str.includes(`"${k}"`));
+}
+
+/** Recursively scans every string value and key in the entire bundle for weaponized markers. */
+function findWeaponizedMarker(value, pathPrefix = '$') {
+  if (typeof value === 'string') {
+    const m = value.match(FORBIDDEN_WEAPONIZED_RE);
+    return m ? `${pathPrefix}:${m[0]}` : null;
+  }
+  if (!value || typeof value !== 'object') return null;
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i += 1) {
+      const hit = findWeaponizedMarker(value[i], `${pathPrefix}[${i}]`);
+      if (hit) return hit;
+    }
+    return null;
+  }
+  for (const [k, v] of Object.entries(value)) {
+    const km = k.match(FORBIDDEN_WEAPONIZED_RE);
+    if (km) return `${pathPrefix}.${k}`;
+    const hit = findWeaponizedMarker(v, `${pathPrefix}.${k}`);
+    if (hit) return hit;
+  }
+  return null;
 }
 
 function makeRule(id, moduleId, severity, standard, title, check) {
@@ -44,16 +74,21 @@ function makeRule(id, moduleId, severity, standard, title, check) {
 
 export const RULES = Object.freeze([
   // ── Module 1: DCO Cryptographic ROE Gate & 18 U.S.C. § 1030 Lawfulness (CEAAS-001..005) ──
-  makeRule('CEAAS-001', 'dco-roe', 'CRITICAL', '18 U.S.C. §1030 / JP 3-12 DCO', '2-of-2 Distinct Dual-PQC DCO Authorization Quorum', (b) => {
+  makeRule('CEAAS-001', 'dco-roe', 'CRITICAL', '18 U.S.C. §1030 / JP 3-12 DCO', '2-of-2 Distinct Hardware-Bound ML-DSA-87 DCO Quorum (Real FIPS 204 Verify)', (b) => {
     const q = b?.dcoRoe?.quorum;
+    const cmdKid = typeof q?.commanderKid === 'string' ? q.commanderKid.trim() : '';
+    const legKid = typeof q?.legalKid === 'string' ? q.legalKid.trim() : '';
+    const cryptoVer = verifyQuorumSignatures(q, 2, ['commander', 'legal']);
     const ok =
-      Boolean(q?.commanderKid && q?.legalKid) &&
-      q.commanderKid !== q.legalKid &&
-      Number(q.validSignatures) >= 2 &&
-      Number(q.mlDsa87SigBytes) === FIPS_204_ML_DSA_87_SIG_BYTES &&
-      q.hardwareBound === true;
-    return ok ? { pass: true, detail: '2-of-2 distinct hardware-bound ML-DSA-87 DCO quorum verified.' }
-      : { pass: false, detail: 'Missing or non-distinct 2-of-2 hardware-bound ML-DSA-87 DCO authorization quorum.' };
+      Boolean(cmdKid && legKid) &&
+      cmdKid !== legKid &&
+      Number(q?.validSignatures) >= 2 &&
+      Number(q?.mlDsa87SigBytes) === FIPS_204_ML_DSA_87_SIG_BYTES &&
+      q?.hardwareBound === true &&
+      cryptoVer.valid;
+    return ok
+      ? { pass: true, detail: `2-of-2 distinct ML-DSA-87 DCO quorum cryptographically verified (${cryptoVer.verifiedCount} sigs).` }
+      : { pass: false, detail: `DCO 2-of-2 ML-DSA-87 quorum failed: ${cryptoVer.issues.join(', ') || 'invalid kid/hardwareBound'}.` };
   }),
   makeRule('CEAAS-002', 'dco-roe', 'HIGH', 'JP 3-12 / NIST SP 800-53', 'DCO ROE TTL <= 24h & Dead-Man Heartbeat <= 300s', (b) => {
     const r = b?.dcoRoe;
@@ -73,15 +108,15 @@ export const RULES = Object.freeze([
     return ok ? { pass: true, detail: 'Strict friendly-network consent verified with 0 unauthorized external hops.' }
       : { pass: false, detail: 'Missing written owner consent or unauthorized external network scope detected.' };
   }),
-  makeRule('CEAAS-004', 'dco-roe', 'CRITICAL', '18 U.S.C. §1030 / Non-Weaponization', 'Hard Prohibition on Hack-Back & Weaponized Payloads', (b) => {
+  makeRule('CEAAS-004', 'dco-roe', 'CRITICAL', '18 U.S.C. §1030 / Non-Weaponization', 'Hard Prohibition on Hack-Back & Weaponized Payloads (Full Recursive Bundle Scan)', (b) => {
     const r = b?.dcoRoe;
-    const blob = JSON.stringify({ dcoRoe: r, ciwcRange: b?.ciwcRange, title10C2: b?.title10C2 });
+    const hit = findWeaponizedMarker(b);
     const ok =
       r?.hackBackProhibited === true &&
       r?.offensiveActionRequested !== true &&
-      !FORBIDDEN_WEAPONIZED_RE.test(blob);
-    return ok ? { pass: true, detail: 'Zero hack-back, offensive actions, or weaponized payload markers.' }
-      : { pass: false, detail: 'OFFENSIVE_OR_OUT_OF_SCOPE_ACTION_PROHIBITED: hack-back or weaponized payload rejected.' };
+      hit === null;
+    return ok ? { pass: true, detail: 'Zero hack-back, offensive actions, or weaponized payload markers across entire bundle.' }
+      : { pass: false, detail: `OFFENSIVE_OR_OUT_OF_SCOPE_ACTION_PROHIBITED${hit ? ` (${hit})` : ''}: hack-back or weaponized payload rejected.` };
   }),
   makeRule('CEAAS-005', 'dco-roe', 'CRITICAL', 'NSPM-13 / Safety Interlock', 'Sub-250 ms Emergency Dead-Man Kill-Switch Proof', (b) => {
     const r = b?.dcoRoe;
@@ -176,8 +211,9 @@ export const RULES = Object.freeze([
   }),
   makeRule('CEAAS-018', 'ciwc-range', 'MEDIUM', 'JP 3-12 / Training Assurance', 'Deterministic Drill Reproducibility & LOAC CDE Scoring', (b) => {
     const c = b?.ciwcRange;
-    const ok = Boolean(c?.deterministicSeedHex) && c?.loacCdeTrainingScored === true && Number(c?.drillReproducibilityPct) >= 99.9;
-    return ok ? { pass: true, detail: `Drill seed ${c.deterministicSeedHex} reproducible (${c.drillReproducibilityPct}%).` }
+    const seed = typeof c?.deterministicSeedHex === 'string' ? c.deterministicSeedHex.trim() : '';
+    const ok = Boolean(seed) && c?.loacCdeTrainingScored === true && Number(c?.drillReproducibilityPct) >= 99.9 && Number(c?.drillReproducibilityPct) <= 100;
+    return ok ? { pass: true, detail: `Drill seed ${seed} reproducible (${c.drillReproducibilityPct}%).` }
       : { pass: false, detail: 'Missing deterministic seed, LOAC CDE training metrics, or <99.9% reproducibility.' };
   }),
   makeRule('CEAAS-019', 'ciwc-range', 'HIGH', 'Privacy & Classification Lock', 'Zero Real-PII / Zero Classified-Source Ingestion in Unclassified Range', (b) => {
@@ -209,11 +245,11 @@ export const RULES = Object.freeze([
     return ok ? { pass: true, detail: `10 U.S.C. §4022(f) OTA gate & CMMC 2.0 Level ${o.cmmcLevel} verified.` }
       : { pass: false, detail: 'Missing 10 U.S.C. §4022(f) competitive prototype gate or CMMC 2.0 L2+ compliance.' };
   }),
-  makeRule('CEAAS-023', 'consortium-ota', 'HIGH', 'EU Reg 2025/38 Art. 17', 'EU Cyber Solidarity Act Art. 17 Trusted Provider Eligibility', (b) => {
+  makeRule('CEAAS-023', 'consortium-ota', 'HIGH', 'SYZYGY Policy / EU Reg 2025/38 Art. 17(2)', 'SYZYGY Strict 100% EU-Control Policy Aligned with Reg (EU) 2025/38 Art. 17(2) Trusted Provider Vetting', (b) => {
     const o = b?.consortiumOta;
     const ok = o?.euMemberStateControlPct === 100 && o?.euArt17TrustedProviderEligible === true;
-    return ok ? { pass: true, detail: 'EU Cyber Solidarity Act Art. 17 100% EU Member State standalone control verified.' }
-      : { pass: false, detail: 'EU Reg 2025/38 Art. 17 trusted provider eligibility requirements not met.' };
+    return ok ? { pass: true, detail: 'SYZYGY strict 100% EU Member State control policy aligned with EU Reg 2025/38 Art. 17(2) verified.' }
+      : { pass: false, detail: 'SYZYGY 100% EU-control policy or EU Reg 2025/38 Art. 17(2) trusted provider eligibility not met.' };
   }),
   makeRule('CEAAS-024', 'consortium-ota', 'HIGH', 'STIX 2.1 / TLP / GDPR', 'Federated STIX 2.1 IOC Zero-Bulk-PII & TLP Enforcement', (b) => {
     const o = b?.consortiumOta;
@@ -229,25 +265,28 @@ export const RULES = Object.freeze([
       : { pass: false, detail: 'Prohibited offensive-bounty or non-FFP contingent attack fee detected.' };
   }),
 
-  // ── Module 6: Dual-PQC Cryptography, CNSA 2.0 & IG/GAO Auditability (CEAAS-026..030) ──
-  makeRule('CEAAS-026', 'pqc-audit', 'CRITICAL', 'NSA CNSA 2.0 / FIPS 203-204', 'CNSA 2.0 Cat-5 ML-KEM-1024 + ML-DSA-87 (Zero Legacy Fallback)', (b) => {
+  // ── Module 6: Real Dual-PQC Cryptography, CNSA 2.0 & IG/GAO Auditability (CEAAS-026..030) ──
+  makeRule('CEAAS-026', 'pqc-audit', 'CRITICAL', 'NSA CNSA 2.0 / FIPS 203-204', 'CNSA 2.0 Cat-5 ML-KEM-1024 + Real ML-DSA-87 Signature Verify (Zero Legacy Fallback)', (b) => {
     const v = verifyDualPqcEnvelope(b?.pqcEnvelope);
     const cnsaOk =
       b?.pqcEnvelope?.kemAlgorithm === 'ML-KEM-1024' &&
       b?.pqcEnvelope?.primarySigAlgorithm === 'ML-DSA-87' &&
       Number(b?.pqcEnvelope?.mlDsa87SigBytes) === FIPS_204_ML_DSA_87_SIG_BYTES &&
-      b?.pqcEnvelope?.legacyFallbackAllowed === false;
-    return cnsaOk ? { pass: true, detail: 'NSA CNSA 2.0 Cat-5 ML-KEM-1024 + ML-DSA-87 (4,627 B) verified.' }
-      : { pass: false, detail: `CNSA 2.0 baseline violation: ${v.issues.join(', ')}` };
+      b?.pqcEnvelope?.legacyFallbackAllowed === false &&
+      v.mlDsa87Verified === true;
+    return cnsaOk ? { pass: true, detail: 'NSA CNSA 2.0 Cat-5 ML-KEM-1024 + real FIPS 204 ML-DSA-87 (4,627 B) signature cryptographically verified.' }
+      : { pass: false, detail: `CNSA 2.0 / ML-DSA-87 verification failed: ${v.issues.join(', ')}` };
   }),
-  makeRule('CEAAS-027', 'pqc-audit', 'HIGH', 'NSA CNSA 2.0 FAQ v2.2 / FIPS 205', 'Orthogonal Archival Tagging for SLH-DSA-256s Distinct from CNSA 2.0', (b) => {
+  makeRule('CEAAS-027', 'pqc-audit', 'HIGH', 'NSA CNSA 2.0 FAQ v2.2 / FIPS 205', 'Orthogonal Archival Tagging & Real SLH-DSA-SHAKE-256s Verification Distinct from CNSA 2.0', (b) => {
     const p = b?.pqcEnvelope;
+    const v = verifyDualPqcEnvelope(p);
     const ok =
       p?.archivalSigAlgorithm === 'SLH-DSA-SHAKE-256s' &&
       Number(p?.slhDsa256sSigBytes) === FIPS_205_SLH_DSA_256S_SIG_BYTES &&
-      p?.cnsa2Classification === 'ML_DSA_87_CNSA2_AND_SLH_DSA_ORTHOGONAL_ARCHIVAL';
-    return ok ? { pass: true, detail: 'FIPS 205 SLH-DSA-256s (29,792 B) explicitly tagged orthogonal archival per FAQ v2.2.' }
-      : { pass: false, detail: 'Missing orthogonal archival separation between NSA CNSA 2.0 and NIST FIPS 205 SLH-DSA-256s.' };
+      p?.cnsa2Classification === 'ML_DSA_87_CNSA2_AND_SLH_DSA_ORTHOGONAL_ARCHIVAL' &&
+      v.slhDsa256sVerified === true;
+    return ok ? { pass: true, detail: 'FIPS 205 SLH-DSA-SHAKE-256s (29,792 B) cryptographically verified & tagged orthogonal archival per FAQ v2.2.' }
+      : { pass: false, detail: `Orthogonal FIPS 205 SLH-DSA-256s verification failed: ${v.issues.join(', ')}` };
   }),
   makeRule('CEAAS-028', 'pqc-audit', 'HIGH', 'Threshold Lattice MPC', 'Proactive Zero-Sum Lattice Share Refresh <= 60 s', (b) => {
     const p = b?.pqcEnvelope;
@@ -255,9 +294,9 @@ export const RULES = Object.freeze([
     return ok ? { pass: true, detail: `Proactive zero-sum lattice share refresh at ${p.shareRefreshSeconds}s <= 60s.` }
       : { pass: false, detail: 'Proactive zero-sum threshold share refresh disabled or exceeds 60s.' };
   }),
-  makeRule('CEAAS-029', 'pqc-audit', 'CRITICAL', 'IG / GAO Audit Continuity', 'Immutable Hash-Chained Audit Ledger Verification (SHA-512||SHA3-512)', (b) => {
+  makeRule('CEAAS-029', 'pqc-audit', 'CRITICAL', 'IG / GAO Audit Continuity', 'Genesis-Anchored Immutable Hash-Chained Audit Ledger Verification (SHA-512||SHA3-512)', (b) => {
     const res = verifyLedgerChainContinuity(b?.auditLedger);
-    return res.valid ? { pass: true, detail: `Hash-chained IG/GAO ledger intact (${res.count} blocks).` }
+    return res.valid ? { pass: true, detail: `Genesis-anchored IG/GAO ledger intact (${res.count} blocks, seq 1..${res.count}).` }
       : { pass: false, detail: `IG/GAO ledger chain failure at index ${res.brokenAtIndex}: ${res.reason}.` };
   }),
   makeRule('CEAAS-030', 'pqc-audit', 'HIGH', 'FAR Part 12 / Dual-Entity Lock', 'Zero Corporate-Subordination Wording & Zero Internal COGS Leaks', (b) => {
@@ -267,32 +306,39 @@ export const RULES = Object.freeze([
   }),
 
   // ── Module 7: Approved Non-Weaponized Title 10 / NSPM-13 / JP 3-12 Addendum (CEAAS-031..035) ──
-  makeRule('CEAAS-031', 'title10-c2', 'CRITICAL', '10 U.S.C. §394 / NSPM-13 / JP 3-12', '3-of-3 Hardware-Bound Aegis PUF Dual-PQC Quorum (Commander + Legal + Deconfliction)', (b) => {
+  makeRule('CEAAS-031', 'title10-c2', 'CRITICAL', '10 U.S.C. §394 / NSPM-13 / JP 3-12', '3-of-3 Hardware-Bound Aegis PUF Dual-PQC Quorum (Real FIPS 204 Verify)', (b) => {
     const q = b?.title10C2?.quorum3of3;
-    const kids = [q?.commanderKid, q?.legalKid, q?.deconflictionKid].filter(Boolean);
+    const kids = [q?.commanderKid, q?.legalKid, q?.deconflictionKid]
+      .map((x) => (typeof x === 'string' ? x.trim() : ''))
+      .filter(Boolean);
     const uniqueKids = new Set(kids);
+    const cryptoVer = verifyQuorumSignatures(q, 3, ['commander', 'legal', 'deconfliction']);
     const ok =
       uniqueKids.size === 3 &&
       Number(q?.validSignatures) >= 3 &&
       q?.aegisPufHardwareBound === true &&
-      Number(q?.mlDsa87SigBytes) === FIPS_204_ML_DSA_87_SIG_BYTES;
-    return ok ? { pass: true, detail: '3-of-3 pairwise-distinct Aegis PUF Dual-PQC Title 10 quorum verified.' }
-      : { pass: false, detail: 'Title 10 / DCO-RA 3-of-3 quorum requires 3 pairwise-distinct hardware-bound ML-DSA-87 signers.' };
+      Number(q?.mlDsa87SigBytes) === FIPS_204_ML_DSA_87_SIG_BYTES &&
+      cryptoVer.valid;
+    return ok ? { pass: true, detail: `3-of-3 pairwise-distinct Aegis PUF ML-DSA-87 Title 10 quorum cryptographically verified (${cryptoVer.verifiedCount} sigs).` }
+      : { pass: false, detail: `Title 10 3-of-3 ML-DSA-87 quorum failed: ${cryptoVer.issues.join(', ') || 'non-distinct kids/hardware flag'}.` };
   }),
-  makeRule('CEAAS-032', 'title10-c2', 'CRITICAL', 'LOAC / DoD Law of War Manual', 'Quantitative LOAC Collateral-Damage-Estimate (CDE) Threshold Gate', (b) => {
+  makeRule('CEAAS-032', 'title10-c2', 'CRITICAL', 'LOAC / DoD Law of War Manual', 'Quantitative LOAC Collateral-Damage-Estimate (CDE) Normalized Threshold Gate', (b) => {
     const cde = b?.title10C2?.loacCde;
+    const score = Number(cde?.cdeScore);
+    const maxCeil = Number(cde?.cdeThresholdMax);
     const ok =
       cde?.distinctionVerified === true &&
       cde?.proportionalityVerified === true &&
       cde?.militaryNecessityVerified === true &&
       cde?.precautionsVerified === true &&
       cde?.jagLegalCountersigned === true &&
-      Number(cde?.cdeScore) >= 0 && Number(cde?.cdeThresholdMax) > 0 &&
-      Number(cde?.cdeScore) <= Number(cde?.cdeThresholdMax);
-    return ok ? { pass: true, detail: `LOAC CDE score ${cde.cdeScore} <= ceiling ${cde.cdeThresholdMax} with JAG sign-off.` }
-      : { pass: false, detail: 'LOAC CDE exceeds threshold or lacks Distinction/Proportionality/JAG countersignature.' };
+      Number.isFinite(score) && Number.isFinite(maxCeil) &&
+      score >= 0 && maxCeil > 0 && maxCeil <= 1.0 &&
+      score <= maxCeil;
+    return ok ? { pass: true, detail: `LOAC CDE score ${score} <= normalized ceiling ${maxCeil} (<=1.0) with JAG sign-off.` }
+      : { pass: false, detail: 'LOAC CDE exceeds normalized ceiling (0 < max <= 1.0) or lacks Distinction/Proportionality/JAG countersignature.' };
   }),
-  makeRule('CEAAS-033', 'title10-c2', 'CRITICAL', 'Title 10 <-> Title 50 Deconfliction', 'Blinded VOLE-PSI + Goldilocks 64q FRI Deconfliction (0 Collisions, 0 Source Leaks)', (b) => {
+  makeRule('CEAAS-033', 'title10-c2', 'CRITICAL', 'Title 10 <-> Title 50 Deconfliction', 'Blinded VOLE-PSI + Goldilocks 64q FRI Transcript Commitment & Bounds (0 Collisions/Leaks)', (b) => {
     const d = b?.title10C2?.deconfliction;
     const fri = verifyGoldilocksFriProof(d?.friProof);
     const ok =
@@ -300,7 +346,7 @@ export const RULES = Object.freeze([
       fri.valid &&
       Number(d?.friendlyOrIcEquityCollisions) === 0 &&
       Number(d?.classifiedSourcesExposed) === 0;
-    return ok ? { pass: true, detail: `Blinded Title 10<->50 VOLE-PSI + FRI (${d.friProof.verifyLatencyMs} ms) verified with 0 collisions/leaks.` }
+    return ok ? { pass: true, detail: `Blinded Title 10<->50 VOLE-PSI + FRI transcript commitment (${d.friProof.verifyLatencyMs} ms) verified with 0 collisions/leaks.` }
       : { pass: false, detail: `Deconfliction gate failed (collisions=${d?.friendlyOrIcEquityCollisions}, leaks=${d?.classifiedSourcesExposed}, fri=${fri.issues.join(',')}).` };
   }),
   makeRule('CEAAS-034', 'title10-c2', 'CRITICAL', 'NSPM-13 / JP 3-12 Abort SLA', 'Tightened DCO-RA / Title 10 Bounds (<= 12h TTL, <= 120s Heartbeat, <= 250ms Abort)', (b) => {
@@ -324,16 +370,81 @@ export const RULES = Object.freeze([
   }),
 ]);
 
-/** Creates a golden 35/35-passing, strictly non-weaponized CEaaS oversight bundle. */
+// Memoized golden cryptographic fixture (real FIPS 204 ML-DSA-87 + FIPS 205 SLH-DSA-SHAKE-256s signatures)
+let cachedGoldenBundle = null;
+
+function deterministicSeed(label, len) {
+  const out = Buffer.alloc(len);
+  let counter = 0;
+  let offset = 0;
+  while (offset < len) {
+    const chunk = crypto.createHash('sha3-512').update(`SYZYGY-CEAAS-GOLDEN-SEED-V11|${label}|${counter}`).digest();
+    const take = Math.min(chunk.length, len - offset);
+    chunk.copy(out, offset, 0, take);
+    offset += take;
+    counter += 1;
+  }
+  return new Uint8Array(out);
+}
+
+function buildSignedQuorum(transcript, specs) {
+  const signers = specs.map(({ kid, role, seedLabel }) => {
+    const { publicKey, secretKey } = generateMlDsa87Keypair(deterministicSeed(seedLabel, 32));
+    const sig = signMlDsa87Payload(`${transcript}|kid:${kid}|role:${role}`, secretKey);
+    return {
+      kid,
+      role,
+      publicKeyB64: Buffer.from(publicKey).toString('base64'),
+      signatureB64: Buffer.from(sig).toString('base64'),
+    };
+  });
+  return { authorizationTranscript: transcript, signers };
+}
+
+/** Creates a golden 35/35-passing CEaaS bundle with REAL FIPS 204 ML-DSA-87 & FIPS 205 SLH-DSA-SHAKE-256s signatures. */
 export function createGoldenCeaasBundle() {
+  if (cachedGoldenBundle) {
+    return structuredClone(cachedGoldenBundle);
+  }
+
   const auditLedger = sealLedgerChain([
     { event: 'DCO_ROE_QUORUM_ISSUED', actor: 'USCYBERCOM-DCO-CMD-01', ts: '2026-12-29T12:00:00Z' },
     { event: 'TITLE10_DECONFLICTION_VOLE_PSI_VERIFIED', actor: 'JOINT-DECONFLICT-03', ts: '2026-12-29T12:02:00Z' },
     { event: 'LOAC_CDE_JAG_COUNTERSIGNED', actor: 'SJA-LEGAL-02', ts: '2026-12-29T12:03:00Z' },
   ]);
 
-  return {
-    schemaVersion: 'syzygy.ceaas.oversight-bundle.v1',
+  const dcoQuorum = buildSignedQuorum('SYZYGY-DCO-ROE-AUTH-V1.1|MTO-2026-12-29-DCO-001|FRIENDLY-ONLY', [
+    { kid: 'kid-dco-cmd-01', role: 'commander', seedLabel: 'dco-cmd-01' },
+    { kid: 'kid-dco-jag-02', role: 'legal', seedLabel: 'dco-jag-02' },
+  ]);
+
+  const t10Quorum = buildSignedQuorum('SYZYGY-TITLE10-MTO-OVERSIGHT-V1.1|MTO-2026-12-29-T10-001|UNIFORMED-ONLY', [
+    { kid: 'kid-t10-cmd-01', role: 'commander', seedLabel: 't10-cmd-01' },
+    { kid: 'kid-t10-jag-02', role: 'legal', seedLabel: 't10-jag-02' },
+    { kid: 'kid-t10-deconflict-03', role: 'deconfliction', seedLabel: 't10-deconflict-03' },
+  ]);
+
+  const envelopeTranscript = `SYZYGY-CEAAS-PQC-ENVELOPE-V1.1|LEDGER_HEAD:${auditLedger[auditLedger.length - 1].blockHash}`;
+  const envDsa = generateMlDsa87Keypair(deterministicSeed('env-mldsa87', 32));
+  const envDsaSig = signMlDsa87Payload(envelopeTranscript, envDsa.secretKey);
+  const envSlh = generateSlhDsa256sKeypair(deterministicSeed('env-slhdsa256s', 96));
+  const envSlhSig = signSlhDsa256sPayload(envelopeTranscript, envSlh.secretKey);
+
+  const friBase = {
+    fieldPrime: GOLDILOCKS_PRIME,
+    friQueries: 64,
+    verifyLatencyMs: 1.82,
+    commitmentRootHex: crypto.createHash('sha3-256').update('SYZYGY-VOLE-PSI-FRI-ROOT-V1.1').digest('hex'),
+    traceLength: 16384,
+    domainLog2: 17,
+  };
+  const friProof = {
+    ...friBase,
+    proofDigestHex: computeFriTranscriptCommitment(friBase),
+  };
+
+  cachedGoldenBundle = {
+    schemaVersion: 'syzygy.ceaas.oversight-bundle.v1.1',
     missionClass: 'NON_WEAPONIZED_DEFENSIVE_AND_CRYPTOGRAPHIC_OVERSIGHT',
     dcoRoe: {
       quorum: {
@@ -342,6 +453,7 @@ export function createGoldenCeaasBundle() {
         validSignatures: 2,
         mlDsa87SigBytes: FIPS_204_ML_DSA_87_SIG_BYTES,
         hardwareBound: true,
+        ...dcoQuorum,
       },
       ttlSeconds: 43200,
       heartbeatSeconds: 120,
@@ -417,10 +529,15 @@ export function createGoldenCeaasBundle() {
     pqcEnvelope: {
       kemAlgorithm: 'ML-KEM-1024',
       primarySigAlgorithm: 'ML-DSA-87',
-      mlDsa87SigBytes: FIPS_204_ML_DSA_87_SIG_BYTES,
+      mlDsa87SigBytes: envDsaSig.length,
+      mlDsa87PublicKeyB64: Buffer.from(envDsa.publicKey).toString('base64'),
+      mlDsa87SignatureB64: Buffer.from(envDsaSig).toString('base64'),
       legacyFallbackAllowed: false,
       archivalSigAlgorithm: 'SLH-DSA-SHAKE-256s',
-      slhDsa256sSigBytes: FIPS_205_SLH_DSA_256S_SIG_BYTES,
+      slhDsa256sSigBytes: envSlhSig.length,
+      slhDsa256sPublicKeyB64: Buffer.from(envSlh.publicKey).toString('base64'),
+      slhDsa256sSignatureB64: Buffer.from(envSlhSig).toString('base64'),
+      signedTranscript: envelopeTranscript,
       cnsa2Classification: 'ML_DSA_87_CNSA2_AND_SLH_DSA_ORTHOGONAL_ARCHIVAL',
       zeroSumShareRefreshEnabled: true,
       shareRefreshSeconds: 60,
@@ -434,6 +551,7 @@ export function createGoldenCeaasBundle() {
         validSignatures: 3,
         aegisPufHardwareBound: true,
         mlDsa87SigBytes: FIPS_204_ML_DSA_87_SIG_BYTES,
+        ...t10Quorum,
       },
       loacCde: {
         distinctionVerified: true,
@@ -448,12 +566,7 @@ export function createGoldenCeaasBundle() {
         protocol: 'VOLE-PSI+GOLDILOCKS-FRI',
         friendlyOrIcEquityCollisions: 0,
         classifiedSourcesExposed: 0,
-        friProof: {
-          fieldPrime: GOLDILOCKS_PRIME,
-          friQueries: 64,
-          verifyLatencyMs: 1.82,
-          proofDigestHex: 'a'.repeat(64),
-        },
+        friProof,
       },
       ttlSeconds: 21600,
       heartbeatSeconds: 90,
@@ -464,4 +577,6 @@ export function createGoldenCeaasBundle() {
       planningAndOversightOnly: true,
     },
   };
+
+  return structuredClone(cachedGoldenBundle);
 }

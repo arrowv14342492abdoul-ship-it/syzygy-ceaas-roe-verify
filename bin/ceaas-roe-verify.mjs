@@ -3,7 +3,7 @@
  * @license
  * SPDX-License-Identifier: Apache-2.0
  *
- * @syzygy-pqc/ceaas-roe-verify — Zero-Dependency Node 22 ESM CLI
+ * @syzygy-pqc/ceaas-roe-verify v1.1.0 — Node 22+ ESM CLI (`@noble/post-quantum` FIPS 204/205 Verified)
  * 35 Deterministic IG/GAO Oversight Rules (CEAAS-001..CEAAS-035).
  * Strictly Non-Weaponized Defensive & Cryptographic Oversight Only.
  */
@@ -44,7 +44,7 @@ USAGE (yarn / node only):
 
 EXIT CODES:
   0  All applicable rules PASS
-  2  CRITICAL or HIGH rule failure (incl. private-contractor OCO, weaponized payload, FOCI breach, or --strict WARN)
+  2  CRITICAL or HIGH rule failure (incl. private-contractor OCO, weaponized payload, FOCI breach, invalid ML-DSA-87/SLH-DSA sig, or --strict WARN)
   3  Advisory MEDIUM warning(s) only (non-strict mode)
   1  Malformed CLI arguments or unreadable JSON`);
 }
@@ -83,7 +83,7 @@ function runSelftest(asJson) {
     console.log(JSON.stringify(payload, null, 2));
   } else {
     console.log(
-      `[${ok ? 'PASS' : 'FAIL'}] ${PACKAGE_NAME}@${PACKAGE_VERSION} selftest: ${payload.goldenPassed} golden PASS, contractor-OCO/offensive hard-blocked (EXIT ${failReport.exitCode}: ${failedIds.join(', ')}).`,
+      `[${ok ? 'PASS' : 'FAIL'}] ${PACKAGE_NAME}@${PACKAGE_VERSION} selftest: ${payload.goldenPassed} golden PASS (real ML-DSA-87 + SLH-DSA-256s), contractor-OCO/offensive hard-blocked (EXIT ${failReport.exitCode}: ${failedIds.join(', ')}).`,
     );
   }
   return ok ? 0 : 2;
@@ -100,10 +100,16 @@ export function main(argv = process.argv.slice(2)) {
   const quiet = argv.includes('--quiet') || process.env.SYZYGY_QUIET === '1';
 
   const lic = resolveSyzygyLicense(argv, process.env);
-  if (lic.present && lic.certificate) {
-    const verdict = verifySyzygyLicenseOffline(lic.certificate, { crlObj: lic.crl, env: process.env });
-    const badge = formatCiAttestationBadge(verdict);
-    if (badge && !asJson && !quiet) process.stderr.write(`${badge}\n`);
+  if (lic.present) {
+    if (lic.parseError || !lic.certificate) {
+      if (!quiet) {
+        process.stderr.write(`[SYZYGY] Warning: unreadable --license payload (${lic.parseError || 'invalid JSON'}).\n`);
+      }
+    } else {
+      const verdict = verifySyzygyLicenseOffline(lic.certificate, { crlObj: lic.crl, env: process.env });
+      const badge = formatCiAttestationBadge(verdict);
+      if (badge && !asJson && !quiet) process.stderr.write(`${badge}\n`);
+    }
   }
 
   if (cmd === 'version' || cmd === '--version') {
@@ -133,8 +139,8 @@ export function main(argv = process.argv.slice(2)) {
 
   if (cmd === 'audit') {
     const bundlePath = getArg(argv, '--bundle');
-    if (!bundlePath || !fs.existsSync(bundlePath)) {
-      console.error('Error: `audit` requires an existing `--bundle <file.json>` path.');
+    if (!bundlePath || !fs.existsSync(bundlePath) || fs.statSync(bundlePath).isDirectory()) {
+      console.error('Error: `audit` requires an existing JSON file path via `--bundle <file.json>`.');
       return 1;
     }
     let bundle;
@@ -157,7 +163,7 @@ export function main(argv = process.argv.slice(2)) {
     if (sarifOut) fs.writeFileSync(sarifOut, JSON.stringify(buildSarifReport(report, bundlePath), null, 2) + '\n', 'utf8');
 
     const cbomOut = getArg(argv, '--cbom');
-    if (cbomOut) fs.writeFileSync(cbomOut, JSON.stringify(buildCycloneDxCbom(report), null, 2) + '\n', 'utf8');
+    if (cbomOut) fs.writeFileSync(cbomOut, JSON.stringify(buildCycloneDxCbom(report, bundle), null, 2) + '\n', 'utf8');
 
     const receiptOut = getArg(argv, '--receipt');
     if (receiptOut) fs.writeFileSync(receiptOut, JSON.stringify(report.igGaoReceipt, null, 2) + '\n', 'utf8');

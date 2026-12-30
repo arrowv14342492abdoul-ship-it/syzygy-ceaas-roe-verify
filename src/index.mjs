@@ -2,7 +2,7 @@
  * @license
  * SPDX-License-Identifier: Apache-2.0
  *
- * @syzygy-pqc/ceaas-roe-verify — Public Zero-Dependency ESM API
+ * @syzygy-pqc/ceaas-roe-verify v1.1.0 — Public ESM API (`@noble/post-quantum` FIPS 204/205 Verified)
  * 35 deterministic IG/GAO cryptographic oversight rules (CEAAS-001..CEAAS-035).
  */
 
@@ -11,10 +11,18 @@ import { buildCycloneDxCbom, buildIgGaoReceipt, buildSarifReport, PACKAGE_NAME, 
 import {
   canonicalizeJson,
   computeDualDigest,
+  computeFriTranscriptCommitment,
+  generateMlDsa87Keypair,
+  generateSlhDsa256sKeypair,
   sealLedgerChain,
+  signMlDsa87Payload,
+  signSlhDsa256sPayload,
   verifyDualPqcEnvelope,
   verifyGoldilocksFriProof,
   verifyLedgerChainContinuity,
+  verifyMlDsa87Signature,
+  verifyQuorumSignatures,
+  verifySlhDsa256sSignature,
 } from './crypto.mjs';
 
 export function auditCeaasBundle(bundle, opts = {}) {
@@ -83,8 +91,16 @@ export {
   buildIgGaoReceipt,
   canonicalizeJson,
   computeDualDigest,
+  computeFriTranscriptCommitment,
+  generateMlDsa87Keypair,
+  generateSlhDsa256sKeypair,
   sealLedgerChain,
+  signMlDsa87Payload,
+  signSlhDsa256sPayload,
   verifyDualPqcEnvelope,
   verifyGoldilocksFriProof,
   verifyLedgerChainContinuity,
+  verifyMlDsa87Signature,
+  verifyQuorumSignatures,
+  verifySlhDsa256sSignature,
 };

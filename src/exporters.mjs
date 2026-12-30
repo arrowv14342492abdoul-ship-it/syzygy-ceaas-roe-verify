@@ -2,16 +2,22 @@
  * @license
  * SPDX-License-Identifier: Apache-2.0
  *
- * @syzygy-pqc/ceaas-roe-verify — OASIS SARIF 2.1.0, CycloneDX 1.6 CBOM & IG/GAO Receipt Exporters
+ * @syzygy-pqc/ceaas-roe-verify v1.1.0 — OASIS SARIF 2.1.0, Dynamic CycloneDX 1.6 CBOM & IG/GAO Receipt Exporters
  */
 
-import { computeDualDigest, FIPS_204_ML_DSA_87_SIG_BYTES, FIPS_205_SLH_DSA_256S_SIG_BYTES } from './crypto.mjs';
+import { computeDualDigest, verifyDualPqcEnvelope, verifyGoldilocksFriProof } from './crypto.mjs';
 import { RULES } from './rules.mjs';
 
 export const PACKAGE_NAME = '@syzygy-pqc/ceaas-roe-verify';
-export const PACKAGE_VERSION = '1.0.0';
+export const PACKAGE_VERSION = '1.1.0';
 
-/** Emits OASIS SARIF 2.1.0 report covering all evaluated rules and failures. */
+const KNOWN_OIDS = Object.freeze({
+  'ML-KEM-1024': { oid: '2.16.840.1.101.3.4.4.3', primitive: 'kem', param: '1024', qLevel: 5, cLevel: 256, cnsa2: true },
+  'ML-DSA-87': { oid: '2.16.840.1.101.3.4.3.19', primitive: 'signature', param: '87', qLevel: 5, cLevel: 256, cnsa2: true },
+  'SLH-DSA-SHAKE-256s': { oid: '2.16.840.1.101.3.4.3.30', primitive: 'signature', param: '256s', qLevel: 5, cLevel: 256, cnsa2: false },
+});
+
+/** Emits OASIS SARIF 2.1.0 report covering all evaluated rules and failures (§3.20.14 compliant). */
 export function buildSarifReport(auditResult, artifactUri = 'ceaas-oversight-bundle.json') {
   const sarifLevel = (sev) => (sev === 'CRITICAL' || sev === 'HIGH' ? 'error' : 'warning');
   return {
@@ -34,6 +40,7 @@ export function buildSarifReport(auditResult, artifactUri = 'ceaas-oversight-bun
             })),
           },
         },
+        invocations: [{ executionSuccessful: true }],
         results: auditResult.results
           .filter((r) => !r.pass)
           .map((f) => ({
@@ -48,10 +55,124 @@ export function buildSarifReport(auditResult, artifactUri = 'ceaas-oversight-bun
 }
 
 /**
- * Emits OWASP CycloneDX 1.6 CBOM explicitly separating NSA CNSA 2.0 approved algorithms
- * from orthogonal NIST FIPS 205 archival signing per NSA CNSA 2.0 FAQ v2.2.
+ * Dynamically emits OWASP CycloneDX 1.6 CBOM strictly reflecting the audited bundle's actual
+ * cryptographic algorithms & verification outcomes (zero hardcoded PQC on empty or RSA bundles!).
  */
-export function buildCycloneDxCbom(auditResult) {
+export function buildCycloneDxCbom(auditResult, bundle = null) {
+  const components = [];
+  const env = bundle?.pqcEnvelope;
+  const envCheck = env ? verifyDualPqcEnvelope(env) : { mlDsa87Verified: false, slhDsa256sVerified: false };
+
+  if (env && typeof env === 'object') {
+    if (typeof env.kemAlgorithm === 'string' && env.kemAlgorithm.trim()) {
+      const name = env.kemAlgorithm.trim();
+      const meta = KNOWN_OIDS[name];
+      components.push({
+        type: 'cryptographic-asset',
+        name,
+        cryptoProperties: {
+          assetType: 'algorithm',
+          ...(meta ? { oid: meta.oid } : {}),
+          algorithmProperties: {
+            primitive: meta?.primitive || 'kem',
+            ...(meta ? { parameterSetIdentifier: meta.param, classicalSecurityLevel: meta.cLevel, nistQuantumSecurityLevel: meta.qLevel } : {}),
+            cryptoFunctions: ['encapsulate', 'decapsulate'],
+          },
+        },
+        properties: [
+          { name: 'syzygy:classification', value: meta?.cnsa2 ? 'NSA_CNSA_2_0_APPROVED' : 'NON_CNSA_2_0_OBSERVED' },
+        ],
+      });
+    }
+
+    if (typeof env.primarySigAlgorithm === 'string' && env.primarySigAlgorithm.trim()) {
+      const name = env.primarySigAlgorithm.trim();
+      const meta = KNOWN_OIDS[name];
+      components.push({
+        type: 'cryptographic-asset',
+        name,
+        cryptoProperties: {
+          assetType: 'algorithm',
+          ...(meta ? { oid: meta.oid } : {}),
+          algorithmProperties: {
+            primitive: 'signature',
+            ...(meta ? { parameterSetIdentifier: meta.param, classicalSecurityLevel: meta.cLevel, nistQuantumSecurityLevel: meta.qLevel } : {}),
+            cryptoFunctions: ['sign', 'verify'],
+          },
+        },
+        properties: [
+          { name: 'syzygy:classification', value: meta?.cnsa2 ? 'NSA_CNSA_2_0_APPROVED' : 'NON_CNSA_2_0_OBSERVED' },
+          { name: 'syzygy:cryptoSignatureVerified', value: String(Boolean(envCheck.mlDsa87Verified)) },
+          ...(env.mlDsa87SigBytes != null ? [{ name: 'syzygy:signatureBytes', value: String(env.mlDsa87SigBytes) }] : []),
+        ],
+      });
+    }
+
+    if (typeof env.archivalSigAlgorithm === 'string' && env.archivalSigAlgorithm.trim()) {
+      const name = env.archivalSigAlgorithm.trim();
+      const meta = KNOWN_OIDS[name];
+      components.push({
+        type: 'cryptographic-asset',
+        name,
+        cryptoProperties: {
+          assetType: 'algorithm',
+          ...(meta ? { oid: meta.oid } : {}),
+          algorithmProperties: {
+            primitive: 'signature',
+            ...(meta ? { parameterSetIdentifier: meta.param, classicalSecurityLevel: meta.cLevel, nistQuantumSecurityLevel: meta.qLevel } : {}),
+            cryptoFunctions: ['sign', 'verify'],
+          },
+        },
+        properties: [
+          {
+            name: 'syzygy:classification',
+            value: name === 'SLH-DSA-SHAKE-256s' ? 'NIST_FIPS_205_ORTHOGONAL_ARCHIVAL_NOT_CNSA_2_0' : 'OBSERVED_ARCHIVAL_SIG',
+          },
+          { name: 'syzygy:cryptoSignatureVerified', value: String(Boolean(envCheck.slhDsa256sVerified)) },
+          ...(env.slhDsa256sSigBytes != null ? [{ name: 'syzygy:signatureBytes', value: String(env.slhDsa256sSigBytes) }] : []),
+        ],
+      });
+    }
+
+    if (env.legacyFallbackAllowed === true) {
+      components.push({
+        type: 'cryptographic-asset',
+        name: 'LEGACY-CLASSICAL-FALLBACK-ENABLED',
+        cryptoProperties: { assetType: 'algorithm', algorithmProperties: { primitive: 'other' } },
+        properties: [{ name: 'syzygy:classification', value: 'NON_COMPLIANT_LEGACY_FALLBACK_VIOLATION' }],
+      });
+    }
+  }
+
+  if (Array.isArray(bundle?.auditLedger) && bundle.auditLedger.length > 0) {
+    components.push({
+      type: 'cryptographic-asset',
+      name: 'SHA-512||SHA3-512',
+      cryptoProperties: {
+        assetType: 'algorithm',
+        algorithmProperties: { primitive: 'hash', classicalSecurityLevel: 256, cryptoFunctions: ['digest'] },
+      },
+      properties: [
+        { name: 'syzygy:classification', value: 'DUAL_FAMILY_LENGTH_EXTENSION_SAFE' },
+        { name: 'syzygy:ledgerBlocks', value: String(bundle.auditLedger.length) },
+      ],
+    });
+  }
+
+  const deconflict = bundle?.title10C2?.deconfliction;
+  if (deconflict?.protocol) {
+    const friCheck = verifyGoldilocksFriProof(deconflict.friProof);
+    components.push({
+      type: 'cryptographic-asset',
+      name: String(deconflict.protocol),
+      cryptoProperties: { assetType: 'protocol', protocolProperties: { type: 'other' } },
+      properties: [
+        { name: 'syzygy:friTranscriptCommitmentValid', value: String(friCheck.valid) },
+        ...(deconflict.friProof?.fieldPrime ? [{ name: 'syzygy:fieldPrime', value: String(deconflict.friProof.fieldPrime) }] : []),
+      ],
+    });
+  }
+
   return {
     bomFormat: 'CycloneDX',
     specVersion: '1.6',
@@ -64,56 +185,7 @@ export function buildCycloneDxCbom(auditResult) {
         ],
       },
     },
-    components: [
-      {
-        type: 'cryptographic-asset',
-        name: 'ML-KEM-1024',
-        cryptoProperties: {
-          assetType: 'algorithm',
-          oid: '2.16.840.1.101.3.4.4.3',
-          algorithmProperties: { primitive: 'kem', parameterSetIdentifier: '1024', classicalSecurityLevel: 256, nistQuantumSecurityLevel: 5 },
-        },
-        properties: [{ name: 'syzygy:classification', value: 'NSA_CNSA_2_0_APPROVED' }],
-      },
-      {
-        type: 'cryptographic-asset',
-        name: 'ML-DSA-87',
-        cryptoProperties: {
-          assetType: 'algorithm',
-          oid: '2.16.840.1.101.3.4.3.19',
-          algorithmProperties: { primitive: 'signature', parameterSetIdentifier: '87', classicalSecurityLevel: 256, nistQuantumSecurityLevel: 5 },
-        },
-        properties: [
-          { name: 'syzygy:classification', value: 'NSA_CNSA_2_0_APPROVED' },
-          { name: 'syzygy:signatureBytes', value: String(FIPS_204_ML_DSA_87_SIG_BYTES) },
-        ],
-      },
-      {
-        type: 'cryptographic-asset',
-        name: 'SLH-DSA-SHAKE-256s',
-        cryptoProperties: {
-          assetType: 'algorithm',
-          oid: '2.16.840.1.101.3.4.3.30',
-          algorithmProperties: { primitive: 'signature', parameterSetIdentifier: '256s', classicalSecurityLevel: 256, nistQuantumSecurityLevel: 5 },
-        },
-        properties: [
-          { name: 'syzygy:classification', value: 'NIST_FIPS_205_ORTHOGONAL_ARCHIVAL_NOT_CNSA_2_0' },
-          { name: 'syzygy:signatureBytes', value: String(FIPS_205_SLH_DSA_256S_SIG_BYTES) },
-        ],
-      },
-      {
-        type: 'cryptographic-asset',
-        name: 'SHA-512||SHA3-512',
-        cryptoProperties: { assetType: 'algorithm', algorithmProperties: { primitive: 'hash', classicalSecurityLevel: 256 } },
-        properties: [{ name: 'syzygy:classification', value: 'DUAL_FAMILY_LENGTH_EXTENSION_SAFE' }],
-      },
-      {
-        type: 'cryptographic-asset',
-        name: 'VOLE-PSI+Goldilocks-64q-FRI',
-        cryptoProperties: { assetType: 'protocol', protocolProperties: { type: 'zero-knowledge-deconfliction' } },
-        properties: [{ name: 'syzygy:fieldPrime', value: '2^64-2^32+1' }],
-      },
-    ],
+    components,
   };
 }
 
