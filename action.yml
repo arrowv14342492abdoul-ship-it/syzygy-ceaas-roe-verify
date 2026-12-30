@@ -1,0 +1,66 @@
+name: 'SYZYGY CEaaS ROE, Title 10 Quorum & LOAC-CDE Verifier (35 Rules)'
+description: 'Zero-dependency Apache-2.0 IG/GAO cryptographic oversight verifier (CEAAS-001..CEAAS-035) for DCO ROE, 3-of-3 Title 10/JP 3-12 Quorum, LOAC CDE, Blinded Title 10 <-> Title 50 VOLE-PSI deconfliction & Zero-FOCI with SARIF 2.1.0 & CycloneDX 1.6 CBOM.'
+author: 'Syzygy Holdings B.V.'
+branding:
+  icon: 'shield'
+  color: 'blue'
+
+inputs:
+  bundle:
+    description: 'Path to JSON CEaaS ROE / C2 oversight bundle (omit to run built-in 35-rule selftest)'
+    required: false
+    default: ''
+  profile:
+    description: 'Audit profile: all | dco-roe | lognet-hunt | frontier-ai | ciwc-range | consortium-ota | title10-c2'
+    required: false
+    default: 'all'
+  strict:
+    description: 'Treat advisory warnings as exit code 2 (true/false)'
+    required: false
+    default: 'false'
+  sarif-out:
+    description: 'Optional path to write OASIS SARIF 2.1.0 output'
+    required: false
+    default: ''
+  cbom-out:
+    description: 'Optional path to write OWASP CycloneDX 1.6 CBOM output'
+    required: false
+    default: ''
+  license:
+    description: 'Optional base64 or path to offline ML-DSA-87 .syzygy-lic.json Pro/Trial license'
+    required: false
+    default: ''
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Run @syzygy-pqc/ceaas-roe-verify (35 Deterministic IG/GAO Rules)
+      shell: bash
+      env:
+        INPUT_BUNDLE: ${{ inputs.bundle }}
+        INPUT_PROFILE: ${{ inputs.profile }}
+        INPUT_STRICT: ${{ inputs.strict }}
+        INPUT_SARIF: ${{ inputs.sarif-out }}
+        INPUT_CBOM: ${{ inputs.cbom-out }}
+        SYZYGY_LICENSE: ${{ inputs.license }}
+      run: |
+        set -euo pipefail
+        if [ -z "$INPUT_BUNDLE" ]; then
+          node "${{ github.action_path }}/bin/ceaas-roe-verify.mjs" selftest
+        else
+          ARGS=(audit --bundle "$INPUT_BUNDLE" --profile "$INPUT_PROFILE")
+          [ "$INPUT_STRICT" = "true" ] && ARGS+=(--strict)
+          [ -n "$INPUT_SARIF" ] && ARGS+=(--sarif "$INPUT_SARIF")
+          [ -n "$INPUT_CBOM" ] && ARGS+=(--cbom "$INPUT_CBOM")
+          node "${{ github.action_path }}/bin/ceaas-roe-verify.mjs" "${ARGS[@]}"
+        fi
+        # SYZYGY_W87_STEP_SUMMARY
+        if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+          {
+            echo "### SYZYGY CEaaS IG/GAO Oversight Audit — \`@syzygy-pqc/ceaas-roe-verify@1.0.0\`"
+            echo ""
+            echo "| Rules Verified | Profile | License | Runtime Deps | Portal |"
+            echo "| :---: | :---: | :---: | :---: | :--- |"
+            echo "| 35 (\`CEAAS-001..035\`) | \`${INPUT_PROFILE}\` | Apache-2.0 | 0 | [syzygy-pqc.eu](https://syzygy-pqc.eu/?dealroom=commercial&pkg=ceaas-roe-verify) |"
+          } >> "$GITHUB_STEP_SUMMARY"
+        fi

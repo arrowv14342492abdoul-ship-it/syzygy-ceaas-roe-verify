@@ -1,0 +1,61 @@
+{
+  "name": "@syzygy-pqc/ceaas-roe-verify",
+  "version": "1.0.0",
+  "description": "Apache-2.0 €0 Forever zero-dependency offline CLI & ESM verifier (35 deterministic IG/GAO oversight rules: CEAAS-001..CEAAS-035) for Non-Weaponized Defensive Cyber-Effect-as-a-Service (CEaaS) ROE, 2-of-2 DCO & 3-of-3 Title 10/NSPM-13/JP 3-12 Quorum, quantitative LOAC CDE gates, Blinded Title 10 <-> Title 50 VOLE-PSI deconfliction, Zero-FOCI 32 CFR Part 117 partitioning, 10 U.S.C. §4022(f) OTA governance & Dual-PQC CNSA 2.0 receipts.",
+  "type": "module",
+  "license": "Apache-2.0",
+  "author": "Syzygy Holdings B.V. (Standalone EU Entity)",
+  "homepage": "https://syzygy-pqc.eu/?dealroom=commercial&pkg=ceaas-roe-verify",
+  "bugs": {
+    "url": "https://github.com/arrowv14342492abdoul-ship-it/syzygy-ceaas-roe-verify/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/arrowv14342492abdoul-ship-it/syzygy-ceaas-roe-verify.git"
+  },
+  "bin": {
+    "ceaas-roe-verify": "bin/ceaas-roe-verify.mjs"
+  },
+  "exports": {
+    ".": "./src/index.mjs"
+  },
+  "files": [
+    "bin/",
+    "src/",
+    "action.yml",
+    "LICENSE",
+    "NOTICE",
+    "README.md",
+    "SECURITY.md",
+    "CONTRIBUTING.md"
+  ],
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "test": "node --test test/ceaasRoeVerify.test.mjs",
+    "selftest": "node bin/ceaas-roe-verify.mjs selftest"
+  },
+  "keywords": [
+    "ceaas",
+    "cyber-roe",
+    "dco",
+    "jp-3-12",
+    "nspm-13",
+    "loac-cde",
+    "title-10",
+    "zero-foci",
+    "cmmc-2-0",
+    "post-quantum-cryptography",
+    "cnsa-2-0",
+    "ml-dsa-87",
+    "slh-dsa",
+    "vole-psi",
+    "sarif",
+    "cyclonedx"
+  ],
+  "dependencies": {},
+  "publishConfig": {
+    "access": "public"
+  }
+}

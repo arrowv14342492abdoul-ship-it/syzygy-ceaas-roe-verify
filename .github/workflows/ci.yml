@@ -1,0 +1,24 @@
+name: CI — @syzygy-pqc/ceaas-roe-verify (35-Rule IG/GAO CEaaS ROE & Title 10 Oversight Verifier)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    env:
+      FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Run 76-assertion zero-dependency Node 22 test suite
+        run: node --test test/ceaasRoeVerify.test.mjs
+      - name: Run offline 35-rule CLI selftest
+        run: node bin/ceaas-roe-verify.mjs selftest
+      - name: Verify clean npm pack dry-run
+        run: npm pack --dry-run
