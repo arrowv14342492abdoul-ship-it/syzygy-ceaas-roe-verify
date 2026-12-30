@@ -1,0 +1,45 @@
+name: CI — @syzygy-pqc/ceaas-roe-verify (35-Rule IG/GAO CEaaS ROE & Title 10 Oversight Verifier)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    env:
+      FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          registry-url: 'https://registry.npmjs.org'
+      - name: Install audited @noble/post-quantum runtime dependency
+        run: yarn install --non-interactive
+      - name: Run 78-test Node 22 adversarial & FIPS 204/205 cryptographic test suite
+        run: node --test test/ceaasRoeVerify.test.mjs
+      - name: Run offline 35-rule CLI selftest
+        run: node bin/ceaas-roe-verify.mjs selftest
+      - name: Verify pre-bundled Node 24 Action offline execution
+        run: node dist/action.mjs
+      - name: Verify clean npm pack dry-run
+        run: npm pack --dry-run
+      - name: Publish with npm Sigstore provenance (on GitHub Release)
+        if: github.event_name == 'release'
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          if [ -z "$NODE_AUTH_TOKEN" ]; then
+            echo "NPM_TOKEN not set; skipping publish."
+            exit 0
+          fi
+          npm publish --provenance --access public
